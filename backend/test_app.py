@@ -29,3 +29,16 @@ def test_import_and_crud():
     d["activities"]["Coding"]=90
     assert c.put(f"/api/daily-logs/{i}",json=d).json()["total"]==90
     assert c.delete(f"/api/daily-logs/{i}").status_code==204
+
+def test_auth_and_new_analytics_endpoints():
+    registered=c.post("/api/auth/register",json={
+        "email":"analyst@example.com","password":"secure123","name":"Analyst"
+    })
+    assert registered.status_code==201
+    token=registered.json()["token"]
+    me=c.get("/api/auth/me",headers={"Authorization":f"Bearer {token}"})
+    assert me.status_code==200 and me.json()["email"]=="analyst@example.com"
+    assert c.get("/api/analytics/consistency").status_code==200
+    assert c.get("/api/analytics/insights").status_code==200
+    assert c.get("/api/reports/weekly").status_code==200
+    assert c.get("/api/reports/monthly").status_code==200
