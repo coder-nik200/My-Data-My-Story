@@ -1,13 +1,30 @@
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mdms
+      POSTGRES_PASSWORD: mdms_dev_password
+      POSTGRES_DB: mdms
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mdms"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
   backend:
     build: ./backend
     environment:
-      DATABASE_URL: sqlite:///mdms.db
+      DATABASE_URL: postgresql+psycopg2://mdms:mdms_dev_password@db:5432/mdms
       FRONTEND_URL: http://localhost:3000
+      SECRET_KEY: change-me-in-production
     ports:
       - "8000:8000"
-    volumes:
-      - backend-data:/app
+    depends_on:
+      db:
+        condition: service_healthy
   frontend:
     build: ./frontend
     environment:
@@ -17,4 +34,4 @@ services:
     depends_on:
       - backend
 volumes:
-  backend-data:
+  postgres-data:
