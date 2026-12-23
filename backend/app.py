@@ -1,6 +1,6 @@
-import io, os, datetime as dt, csv
+import io, os, datetime as dt, csv, hashlib, secrets
 import pandas as pd
-from fastapi import FastAPI, UploadFile, HTTPException, Depends, Response
+from fastapi import FastAPI, UploadFile, HTTPException, Depends, Response, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, ForeignKey, select
@@ -47,6 +47,22 @@ class ImportHistory(Base):
     failed_rows: Mapped[int]
     status: Mapped[str]
     created_at: Mapped[dt.datetime]=col(default=lambda: dt.datetime.now(dt.timezone.utc))
+
+class User(Base):
+    __tablename__="users"
+    id: Mapped[int]=col(primary_key=True)
+    email: Mapped[str]=col(unique=True)
+    password_hash: Mapped[str]
+    name: Mapped[str|None]=col(nullable=True)
+    created_at: Mapped[dt.datetime]=col(default=lambda: dt.datetime.now(dt.timezone.utc))
+
+class Setting(Base):
+    __tablename__="settings"
+    id: Mapped[int]=col(primary_key=True)
+    key: Mapped[str]=col(unique=True)
+    value: Mapped[str]
+
+TOKENS: dict[str,int]={}
 Base.metadata.create_all(engine)
 
 ACTS={"Sleep (min)":"Sleep","Fitness (min)":"Fitness","Study (min)":"Study","Coding (min)":"Coding","Class (min)":"University","Other Activities (min)":"Other"}
@@ -65,6 +81,53 @@ def health(): return {"status":"ok","database":"connected"}
 def db():
     with Session(engine) as s: yield s
 
+class AuthIn(BaseModel):
+    email: str = Field(min_length=3,max_length=200)
+    password: str = Field(min_length=6,max_length=200)
+    name: str|None=None
+
+def password_hash(password:str):
+    return hashlib.pbkdf2_hmac("sha256",password.encode(),b"my-data-my-story",120000).hex()
+
+def auth_user(authorization:str|None=None,s:Session|None=None):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401,"Authentication required")
+    token=authorization.removeprefix("Bearer ").strip()
+    user_id=TOKENS.get(token)
+    if not user_id or not s: raise HTTPException(401,"Invalid or expired session")
+    user=s.get(User,user_id)
+    if not user: raise HTTPException(401,"Invalid or expired session")
+    return user
+
+@app.post("/api/auth/register",status_code=201)
+def register(data:AuthIn,s=Depends(db)):
+    email=data.email.strip().lower()
+    if s.scalar(select(User).where(User.email==email)):
+        raise HTTPException(409,"Account already exists")
+    user=User(email=email,password_hash=password_hash(data.password),name=data.name)
+    s.add(user); s.commit(); s.refresh(user)
+    token=secrets.token_urlsafe(32); TOKENS[token]=user.id
+    return {"token":token,"user":{"id":user.id,"email":user.email,"name":user.name}}
+
+@app.post("/api/auth/login")
+def login(data:AuthIn,s=Depends(db)):
+    user=s.scalar(select(User).where(User.email==data.email.strip().lower()))
+    if not user or user.password_hash!=password_hash(data.password):
+        raise HTTPException(401,"Invalid email or password")
+    token=secrets.token_urlsafe(32); TOKENS[token]=user.id
+    return {"token":token,"user":{"id":user.id,"email":user.email,"name":user.name}}
+
+@app.post("/api/auth/logout")
+def logout(authorization:str|None=Header(default=None)):
+    if authorization and authorization.startswith("Bearer "):
+        TOKENS.pop(authorization.removeprefix("Bearer ").strip(),None)
+    return {"logged_out":True}
+
+@app.get("/api/auth/me")
+def auth_me(authorization:str|None=Header(default=None),s=Depends(db)):
+    user=auth_user(authorization,s)
+    return {"id":user.id,"email":user.email,"name":user.name}
+
 class LogIn(BaseModel):
     date: dt.date
     activities: dict[str,int]
@@ -82,6 +145,28 @@ class GoalIn(BaseModel):
 
 class CategoryIn(BaseModel):
     name: str = Field(min_length=1,max_length=80)
+
+class AuthIn(BaseModel):
+    email: str = Field(min_length=3,max_length=200)
+    password: str = Field(min_length=6,max_length=200)
+    name: str|None=None
+
+class SettingIn(BaseModel):
+    key: str = Field(min_length=1,max_length=80)
+    value: str
+
+def password_hash(password:str):
+    return hashlib.pbkdf2_hmac("sha256",password.encode(),b"my-data-my-story",120000).hex()
+
+def auth_user(authorization:str|None=None,s:Session|None=None):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401,"Authentication required")
+    token=authorization.removeprefix("Bearer ").strip()
+    user_id=TOKENS.get(token)
+    if not user_id or not s: raise HTTPException(401,"Invalid or expired session")
+    user=s.get(User,user_id)
+    if not user: raise HTTPException(401,"Invalid or expired session")
+    return user
 
 def fill(s,log,d:LogIn):
     if any(m<0 or m>1440 for m in d.activities.values()) or sum(d.activities.values())>1440:
@@ -106,7 +191,11 @@ def query(s,start=None,end=None):
     return [out(l) for l in s.scalars(q)]
 
 @app.get("/api/daily-logs")
-def list_logs(start:dt.date|None=None,end:dt.date|None=None,s=Depends(db)): return query(s,start,end)
+def list_logs(start:dt.date|None=None,end:dt.date|None=None,limit:int|None=None,offset:int=0,s=Depends(db)):
+    logs=query(s,start,end)
+    if offset: logs=logs[offset:]
+    if limit is not None: logs=logs[:max(0,limit)]
+    return logs
 @app.get("/api/daily-logs/{i}")
 def get_log(i:int,s=Depends(db)): return out(find(s,i))
 @app.post("/api/daily-logs",status_code=201)
@@ -121,13 +210,41 @@ def edit(i:int,d:LogIn,s=Depends(db)):
 @app.delete("/api/daily-logs/{i}",status_code=204)
 def remove(i:int,s=Depends(db)): s.delete(find(s,i)); s.commit()
 
-@app.post("/api/data/import")
-def import_xlsx(file:UploadFile,confirm:bool=False,s=Depends(db)):
+@app.post("/api/data/inspect")
+def inspect_workbook(file:UploadFile):
     raw=file.file.read(5_000_001)
     if len(raw)>5_000_000: raise HTTPException(413,"File too large")
     try:
-        df=pd.read_excel(io.BytesIO(raw),sheet_name="Daily Log",header=4)
-        df=df.dropna(subset=list(ACTS),how="all")
+        excel=pd.ExcelFile(io.BytesIO(raw),engine="openpyxl")
+        sheets=[]
+        for name in excel.sheet_names:
+            df=pd.read_excel(excel,sheet_name=name,header=None,nrows=25)
+            sheets.append({"name":name,"rows":len(df),"columns":[str(c) for c in df.columns],
+                           "sample":[{str(k):None if pd.isna(v) else str(v) for k,v in row.items()} for row in df.head(5).to_dict("records")]})
+        return {"filename":file.filename,"sheets":sheets}
+    except Exception as e:
+        raise HTTPException(422,f"Cannot inspect workbook: {e}")
+
+@app.post("/api/data/import")
+def import_xlsx(file:UploadFile,confirm:bool=False,sheet:str="Daily Log",header_row:int=5,s=Depends(db)):
+    raw=file.file.read(5_000_001)
+    if len(raw)>5_000_000: raise HTTPException(413,"File too large")
+    try:
+        excel=pd.ExcelFile(io.BytesIO(raw),engine="openpyxl")
+        sheets=excel.sheet_names
+        chosen=sheet if sheet in sheets else ("Daily Log" if "Daily Log" in sheets else sheets[0])
+        df=pd.read_excel(excel,sheet_name=chosen,header=max(0,header_row-1))
+        normalized={str(c).strip().lower():c for c in df.columns}
+        if "date" not in normalized:
+            raise ValueError("A Date column was not found")
+        df=df.rename(columns={normalized["date"]:"Date"})
+        for standard,source in ACTS.items():
+            if standard not in df.columns:
+                matches=[c for c in df.columns if str(c).strip().lower()==source.lower() or str(c).strip().lower().startswith(source.lower())]
+                if matches: df=df.rename(columns={matches[0]:standard})
+        if not any(standard in df.columns for standard in ACTS):
+            raise ValueError("No activity duration columns were found")
+        df=df.dropna(subset=[standard for standard in ACTS if standard in df.columns],how="all")
     except Exception as e: raise HTTPException(422,f"Cannot read Daily Log: {e}")
     rows=[]; warn=[]; failed=0; skipped=0; seen=set(s.scalars(select(Log.date)))
     previous_date=None
@@ -145,9 +262,9 @@ def import_xlsx(file:UploadFile,confirm:bool=False,s=Depends(db)):
             previous_date=date.date()
             acts={v:r[k] for k,v in ACTS.items() if pd.notna(r[k])}
             if any(x!=int(x) for x in acts.values()): raise ValueError("fractional minutes")
-            cl=r["Classes Attended"]
+            cl=r.get("Classes Attended",r.get("Classes"))
             d=LogIn(date=date.date(),activities=acts,classes=None if pd.isna(cl) else int(cl),
-                    **{v:None if pd.isna(r[k]) else str(r[k]) for k,v in TEXT.items()})
+                    **{v:None if k not in r or pd.isna(r[k]) else str(r[k]) for k,v in TEXT.items()})
             if d.date in seen: skipped+=1; continue
             l=Log(); fill(s,l,d); s.add(l); s.flush(); seen.add(d.date); rows.append(d.date)
             if (d.classes or 0)>10: warn.append(f"row {n}: {d.classes} classes attended looks wrong (kept)")
@@ -169,7 +286,7 @@ def summary(start:dt.date|None=None,end:dt.date|None=None,s=Depends(db)):
     df=pd.DataFrame([l["activities"] for l in logs],index=pd.to_datetime([l["date"] for l in logs]))
     def streaks(n):
         cur=best=0
-        for v in df.get(n,pd.Series(0,index=df.index)).asfreq("D"):
+        for v in df.get(n,pd.Series(0,index=df.index)).asfreq("D").fillna(0):
             cur=cur+1 if v>0 else 0; best=max(best,cur)
         return {"current_at_last_record":cur,"longest":best}
     span=(df.index.max()-df.index.min()).days+1
@@ -209,6 +326,19 @@ def remove_activity(i:int,s=Depends(db)):
     if s.scalar(select(Entry).where(Entry.category_id==i)):
         raise HTTPException(409,"Activity has recorded entries and cannot be deleted")
     s.delete(category); s.commit()
+
+@app.get("/api/settings")
+def get_settings(s=Depends(db)):
+    return {row.key:row.value for row in s.scalars(select(Setting))}
+
+@app.put("/api/settings")
+def update_settings(data:dict[str,str],s=Depends(db)):
+    for key,value in data.items():
+        row=s.scalar(select(Setting).where(Setting.key==key))
+        if row: row.value=str(value)
+        else: s.add(Setting(key=key,value=str(value)))
+    s.commit()
+    return get_settings(s)
 
 @app.get("/api/dashboard/trends")
 def trends(start:dt.date|None=None,end:dt.date|None=None,s=Depends(db)):
@@ -415,3 +545,52 @@ def historical(start:dt.date|None=None,end:dt.date|None=None,s=Depends(db)):
         "tracked_days":len(logs),"missing_dates":quality.get("missing_dates",[]),
         "continuity_pct":summary(start,end,s).get("continuity_pct",0),"outliers":quality.get("outliers",[])
     }}
+
+@app.get("/api/analytics/consistency")
+def consistency(start:dt.date|None=None,end:dt.date|None=None,s=Depends(db)):
+    logs=query(s,start,end)
+    categories=sorted({name for log in logs for name in log["activities"]})
+    values={}
+    for name in categories:
+        active=sum(1 for log in logs if log["activities"].get(name,0)>0)
+        values[name]=round(100*active/len(logs),1) if logs else 0
+    span=(logs[-1]["date"]-logs[0]["date"]).days+1 if logs else 0
+    sm=summary(start,end,s)
+    return {"tracked_days":len(logs),"span_days":span,"overall_continuity":sm.get("continuity_pct",0),
+            "activity_consistency":values,"coding":sm.get("coding_streak"),"study":sm.get("study_streak")}
+
+@app.get("/api/analytics/insights")
+def insights(start:dt.date|None=None,end:dt.date|None=None,s=Depends(db)):
+    logs=query(s,start,end)
+    if len(logs)<7:
+        return {"insights":[],"basis":{"tracked_days":len(logs),"minimum_valid_observations":7}}
+    sm=summary(start,end,s)
+    dist=distribution(start,end,s)
+    result=[]
+    if dist:
+        result.append({"title":"Most tracked activity","value":dist[0]["name"],
+                       "detail":f"{dist[0]['name']} accounts for {round(dist[0]['value']/60,1)} hours.",
+                       "range":{"start":str(logs[0]['date']),"end":str(logs[-1]['date'])}})
+    result.append({"title":"Tracking continuity","value":sm.get("continuity_pct",0),
+                   "detail":f"Records cover {sm.get('continuity_pct',0)}% of the selected date span.",
+                   "range":{"start":str(logs[0]['date']),"end":str(logs[-1]['date'])}})
+    return {"insights":result,"basis":{"tracked_days":len(logs),"minimum_valid_observations":7}}
+
+def report_payload(period:str,start,end,logs,s):
+    sm=summary(start,end,s)
+    dist=distribution(start,end,s)
+    return {"period":period,"title":f"My Data, My Story — {period.title()} Report",
+            "range":{"start":str(start) if start else str(logs[0]["date"]) if logs else None,
+                     "end":str(end) if end else str(logs[-1]["date"]) if logs else None},
+            "tracked_days":len(logs),"summary":sm,"activity_distribution":dist,
+            "generated_at":dt.datetime.now(dt.timezone.utc).isoformat()}
+
+@app.get("/api/reports/weekly")
+def weekly_report(start:dt.date|None=None,end:dt.date|None=None,s=Depends(db)):
+    logs=query(s,start,end)
+    return report_payload("weekly",start,end,logs,s)
+
+@app.get("/api/reports/monthly")
+def monthly_report(start:dt.date|None=None,end:dt.date|None=None,s=Depends(db)):
+    logs=query(s,start,end)
+    return report_payload("monthly",start,end,logs,s)
