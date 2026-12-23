@@ -41,7 +41,9 @@ from analytics import (
 )
 from pdf_report import generate_pdf_report
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///mdms.db")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_SQLITE_URL = f"sqlite:///{os.path.join(BASE_DIR, 'mdms.db')}"
+DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_SQLITE_URL)
 SECRET_KEY = os.getenv("SECRET_KEY", "mdms-local-dev-secret-change-in-production")
 SESSION_COOKIE = "mdms_session"
 

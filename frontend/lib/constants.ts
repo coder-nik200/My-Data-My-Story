@@ -35,8 +35,9 @@ export function fmtHM(minutes = 0): string {
   const h = Math.floor(m / 60);
   const rem = m % 60;
   if (h === 0) return `${rem}m`;
-  if (rem === 0) return `${h}h`;
-  return `${h}h ${rem}m`;
+  const hStr = h.toLocaleString("en-US");
+  if (rem === 0) return `${hStr}h`;
+  return `${hStr}h ${rem}m`;
 }
 
 export function fmtHours(minutes = 0, decimals = 1): string {

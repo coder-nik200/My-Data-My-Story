@@ -1590,14 +1590,16 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 20px;
-  padding: 0 7px;
+  min-height: 22px;
+  padding: 2px 8px;
   border: 1px solid var(--border);
   font-family: var(--font-mono);
   font-size: 9.5px;
   letter-spacing: 0.04em;
   color: var(--muted);
   border-radius: 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tag.warn {

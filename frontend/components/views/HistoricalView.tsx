@@ -62,6 +62,15 @@ export function HistoricalView({
   const ix = historical?.indices || {};
   const defs: MetricDefinition[] = historical?.metric_definitions || [];
 
+  const shortLabel = (m: string) =>
+    ({
+      Fitness: "Fit.",
+      University: "Univ.",
+      Feeling: "Feel.",
+      Satisfaction: "Sat.",
+      Coding: "Code",
+    })[m] || m;
+
   const corrColor = (r: number | null) => {
     if (r == null) return "transparent";
     const abs = Math.min(1, Math.abs(r));
@@ -280,7 +289,9 @@ export function HistoricalView({
                 <tr>
                   <th style={{ textAlign: "left", paddingLeft: 10 }}>Metric</th>
                   {correlations.metrics.map((m: string) => (
-                    <th key={m}>{m.slice(0, 6)}</th>
+                    <th key={m} title={m}>
+                      {shortLabel(m)}
+                    </th>
                   ))}
                 </tr>
               </thead>

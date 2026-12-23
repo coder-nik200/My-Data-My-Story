@@ -180,9 +180,16 @@ export default function Page() {
     setRange(computeRangeForPreset(preset, latest));
   }
 
+  function handleSelectSection(next: SectionKey) {
+    setSection(next);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }
+
   function handleOpenActivity(name: string) {
     setActivityFilter(name);
-    setSection("analytics");
+    handleSelectSection("analytics");
   }
 
   async function handleSaveLog(form: DailyLog) {
@@ -231,7 +238,7 @@ export default function Page() {
     <main className={`app-shell${sidebarCollapsed ? " collapsed" : ""}`}>
       <Sidebar
         section={section}
-        onSelect={setSection}
+        onSelect={handleSelectSection}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         mobileOpen={mobileMenuOpen}
